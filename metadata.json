@@ -1,0 +1,10 @@
+{
+  "name": "Verbrauchsmonitor",
+  "description": "Monatliche Erfassung und grafische Auswertung von Strom-, Gas- und Wasserverbrauchswerten mit Zählerstand-Berechnung und Kamera-Scan.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
