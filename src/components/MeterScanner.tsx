@@ -196,6 +196,13 @@ export const MeterScanner: React.FC<MeterScannerProps> = ({
         }),
       });
 
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'Der automatische Kamera-Scan benötigt einen aktiven App-Server und funktioniert auf rein statischem Hosting (wie GitHub Pages) nicht. Bitte gib den Zählerstand dort direkt ein.'
+        );
+      }
+
       const data = await res.json();
       if (!res.ok) {
         throw new Error(
