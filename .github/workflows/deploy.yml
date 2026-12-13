@@ -2,7 +2,7 @@ name: Auf GitHub Pages veröffentlichen
 
 on:
   push:
-    branches: ['main']
+    branches: ['main', 'master']
   workflow_dispatch:
 
 permissions:
@@ -24,9 +24,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: 'npm'
       - name: Abhängigkeiten installieren
-        run: npm ci
+        run: npm install --legacy-peer-deps
       - name: App bauen (dist/)
         run: npm run build
       - name: Pages-Artifact hochladen
