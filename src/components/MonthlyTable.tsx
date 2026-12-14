@@ -357,6 +357,17 @@ export const MonthlyTable: React.FC<MonthlyTableProps> = ({
             <span>CSV importieren</span>
           </button>
 
+          {/* CSV Template */}
+          <button
+            type="button"
+            onClick={handleDownloadSnapshotTemplate}
+            title="Beispiel-CSV für Ablesungen herunterladen"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500" />
+            <span>CSV-Vorlage</span>
+          </button>
+
           {/* Export CSV */}
           <button
             type="button"
