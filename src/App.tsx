@@ -13,6 +13,7 @@ import {
 } from './types/consumption';
 import {
   combineReadings,
+  CsvImportResult,
   formatNumberDE,
   inferConsumptionMonthFromDate,
   loadManualReadingsFromStorage,
@@ -166,15 +167,30 @@ export default function App() {
     setManualReadings((prev) => prev.filter((r) => r.id !== id));
   };
 
-  const handleImportReadings = (imported: MonthlyReading[]) => {
-    setManualReadings((prev) => {
-      const byMonth = new Map<string, MonthlyReading>();
-      for (const item of prev) byMonth.set(item.month, item);
-      for (const item of imported) byMonth.set(item.month, item);
-      return Array.from(byMonth.values()).sort((a, b) =>
-        a.month.localeCompare(b.month)
-      );
-    });
+  const handleImportReadings = ({
+    importedSnapshots,
+    importedManual,
+  }: CsvImportResult) => {
+    if (importedSnapshots.length > 0) {
+      setSnapshots((prev) => {
+        const byDate = new Map<string, MeterSnapshot>();
+        for (const s of prev) byDate.set(s.readingDate, s);
+        for (const s of importedSnapshots) byDate.set(s.readingDate, s);
+        return Array.from(byDate.values()).sort((a, b) =>
+          a.readingDate.localeCompare(b.readingDate)
+        );
+      });
+    }
+    if (importedManual.length > 0) {
+      setManualReadings((prev) => {
+        const byMonth = new Map<string, MonthlyReading>();
+        for (const item of prev) byMonth.set(item.month, item);
+        for (const item of importedManual) byMonth.set(item.month, item);
+        return Array.from(byMonth.values()).sort((a, b) =>
+          a.month.localeCompare(b.month)
+        );
+      });
+    }
   };
 
   const handleLoadSampleData = () => {

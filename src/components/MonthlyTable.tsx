@@ -22,7 +22,10 @@ import {
 } from '../types/consumption';
 import {
   calculateMonthlyCost,
+  createSnapshotTemplateCsv,
+  CsvImportResult,
   exportReadingsToCsv,
+  exportSnapshotsToCsv,
   formatCurrencyDE,
   formatDateDE,
   formatMonthLabel,
@@ -43,7 +46,7 @@ interface MonthlyTableProps {
   onDeleteManualReading: (id: string) => void;
   onEditSnapshot: (snapshot: MeterSnapshot) => void;
   onDeleteSnapshot: (id: string) => void;
-  onImportReadings: (imported: MonthlyReading[]) => void;
+  onImportReadings: (result: CsvImportResult) => void;
   onOpenNewModal: (withScanner?: boolean) => void;
 }
 
@@ -190,17 +193,32 @@ export const MonthlyTable: React.FC<MonthlyTableProps> = ({
     setEditingId(null);
   };
 
-  const handleExportCsv = () => {
-    const csv = exportReadingsToCsv(allReadings, tariffs);
+  const downloadCsvString = (csv: string, filename: string) => {
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `verbrauchsdaten_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportCsv = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (activeTab === 'snapshots') {
+      const csv = exportSnapshotsToCsv(snapshots, tariffs);
+      downloadCsvString(csv, `ablesungen_${today}.csv`);
+    } else {
+      const csv = exportReadingsToCsv(allReadings, tariffs);
+      downloadCsvString(csv, `verbrauchsdaten_${today}.csv`);
+    }
+  };
+
+  const handleDownloadSnapshotTemplate = () => {
+    const csv = createSnapshotTemplateCsv(tariffs);
+    downloadCsvString(csv, 'vorlage_ablesungen.csv');
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -209,19 +227,30 @@ export const MonthlyTable: React.FC<MonthlyTableProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
-      const { imported, errors } = parseCsvImport(text);
-      if (imported.length === 0) {
+      const result = parseCsvImport(text);
+      const totalImported =
+        result.importedSnapshots.length + result.importedManual.length;
+
+      if (totalImported === 0) {
         setImportFeedback({
           type: 'error',
           message:
-            errors[0] ??
-            'Keine gültigen Monatswerte in der CSV-Datei gefunden.',
+            result.errors[0] ??
+            'Keine gültigen Monatswerte oder Ablesungen in der CSV-Datei gefunden.',
         });
       } else {
-        onImportReadings(imported);
+        onImportReadings(result);
+        const parts: string[] = [];
+        if (result.importedSnapshots.length > 0) {
+          parts.push(`${result.importedSnapshots.length} Ablesungen`);
+          setActiveTab('snapshots');
+        }
+        if (result.importedManual.length > 0) {
+          parts.push(`${result.importedManual.length} Monatsverbräuche`);
+        }
         setImportFeedback({
           type: 'success',
-          message: `${imported.length} Monatseinträge erfolgreich importiert${errors.length > 0 ? ` (${errors.length} Zeilen übersprungen)` : ''}.`,
+          message: `${parts.join(' und ')} erfolgreich importiert${result.errors.length > 0 ? ` (${result.errors.length} Zeilen übersprungen)` : ''}.`,
         });
       }
     };
@@ -332,7 +361,11 @@ export const MonthlyTable: React.FC<MonthlyTableProps> = ({
           <button
             type="button"
             onClick={handleExportCsv}
-            disabled={allReadings.length === 0}
+            disabled={
+              activeTab === 'snapshots'
+                ? snapshots.length === 0
+                : allReadings.length === 0
+            }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5 text-slate-500" />
@@ -753,9 +786,37 @@ export const MonthlyTable: React.FC<MonthlyTableProps> = ({
                 <tr>
                   <td
                     colSpan={7}
-                    className="py-12 px-6 text-center text-slate-500 text-sm"
+                    className="py-10 px-6 text-center text-slate-600 text-sm"
                   >
-                    Noch keine Ablesungen gespeichert. Tippe auf „Ablesung erfassen“ oder „Per Kamera scannen“.
+                    <div className="max-w-lg mx-auto space-y-3">
+                      <p className="font-medium text-slate-900">
+                        Noch keine Zählerstände (Ablesungen) gespeichert
+                      </p>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        {allReadings.length > 0
+                          ? 'Deine Tabelle enthält aktuell nur direkte Monatsverbräuche ohne Zählerstände. '
+                          : ''}
+                        Damit Ablesungen hier erscheinen und der Verbrauch automatisch berechnet wird, erfasse Zählerstände über „Ablesung erfassen“ oder importiere eine CSV-Datei mit Ablesedatum (TT.MM.JJJJ oder JJJJ-MM-TT) und den Zählerständen.
+                      </p>
+                      <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={handleDownloadSnapshotTemplate}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5 text-slate-500" />
+                          <span>CSV-Vorlage (Ablesungen)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenNewModal(false)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Erste Ablesung erfassen</span>
+                        </button>
+                      </div>
+                    </div>
                   </td>
                 </tr>
               ) : (

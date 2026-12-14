@@ -417,70 +417,320 @@ export function exportReadingsToCsv(
   return '\uFEFF' + [header, ...rows].join('\r\n');
 }
 
-export function parseCsvImport(
-  csvText: string
-): { imported: MonthlyReading[]; errors: string[] } {
+export function exportSnapshotsToCsv(
+  snapshots: MeterSnapshot[],
+  tariffs: TariffSettings
+): string {
+  const header = [
+    'Ablesedatum',
+    'Zugeordneter Monat',
+    'Stromstand (kWh)',
+    `Gasstand (${tariffs.heatingUnit})`,
+    'Wasserstand (m³)',
+    'Notiz',
+  ].join(';');
+
+  const sorted = [...snapshots].sort((a, b) =>
+    a.readingDate.localeCompare(b.readingDate)
+  );
+
+  const rows = sorted.map((s) => {
+    const assignedMonth =
+      s.targetMonth || inferConsumptionMonthFromDate(s.readingDate);
+    const safeNote = (s.note ?? '').replace(/"/g, '""').replace(/[\r\n]+/g, ' ');
+    return [
+      formatDateDE(s.readingDate),
+      assignedMonth,
+      s.electricityMeter != null ? String(s.electricityMeter).replace('.', ',') : '',
+      s.gasMeter != null ? String(s.gasMeter).replace('.', ',') : '',
+      s.waterMeter != null ? String(s.waterMeter).replace('.', ',') : '',
+      `"${safeNote}"`,
+    ].join(';');
+  });
+
+  return '\uFEFF' + [header, ...rows].join('\r\n');
+}
+
+export function createSnapshotTemplateCsv(tariffs: TariffSettings): string {
+  const header = [
+    'Ablesedatum',
+    'Stromstand (kWh)',
+    `Gasstand (${tariffs.heatingUnit})`,
+    'Wasserstand (m³)',
+    'Notiz',
+  ].join(';');
+
+  const exampleRows = [
+    '01.01.2026;14200,0;26100,0;340,50;"Startstand Januar"',
+    '01.02.2026;14510,5;27840,0;349,20;"Ablesung Monatsanfang Februar"',
+  ];
+
+  return '\uFEFF' + [header, ...exampleRows].join('\r\n');
+}
+
+export interface CsvImportResult {
+  importedSnapshots: MeterSnapshot[];
+  importedManual: MonthlyReading[];
+  errors: string[];
+}
+
+function normalizeDateIso(raw: string): string | null {
+  const s = raw.replace(/^"|"$/g, '').trim();
+  // YYYY-MM-DD
+  if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s)) {
+    return s;
+  }
+  // DD.MM.YYYY or D.M.YYYY
+  const deMatch = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(s);
+  if (deMatch) {
+    const day = deMatch[1].padStart(2, '0');
+    const month = deMatch[2].padStart(2, '0');
+    const year = deMatch[3];
+    if (Number(month) >= 1 && Number(month) <= 12 && Number(day) >= 1 && Number(day) <= 31) {
+      return `${year}-${month}-${day}`;
+    }
+  }
+  return null;
+}
+
+function normalizeMonthIso(raw: string): string | null {
+  const s = raw.replace(/^"|"$/g, '').trim();
+  // YYYY-MM
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(s)) {
+    return s;
+  }
+  // MM.YYYY or MM/YYYY
+  const mMatch = /^(\d{1,2})[./](\d{4})$/.exec(s);
+  if (mMatch) {
+    const month = mMatch[1].padStart(2, '0');
+    const year = mMatch[2];
+    if (Number(month) >= 1 && Number(month) <= 12) {
+      return `${year}-${month}`;
+    }
+  }
+  return null;
+}
+
+export function parseCsvImport(csvText: string): CsvImportResult {
   const cleaned = csvText.replace(/^\uFEFF/, '').trim();
   if (!cleaned) {
-    return { imported: [], errors: ['Die Datei ist leer.'] };
+    return {
+      importedSnapshots: [],
+      importedManual: [],
+      errors: ['Die Datei ist leer.'],
+    };
   }
 
   const lines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length < 2) {
     return {
-      imported: [],
-      errors: ['Keine Datenzeilen gefunden. Erwartet wird eine Kopfzeile und mindestens ein Monat.'],
+      importedSnapshots: [],
+      importedManual: [],
+      errors: [
+        'Keine Datenzeilen gefunden. Erwartet wird eine Kopfzeile und mindestens eine Datenzeile.',
+      ],
     };
   }
 
-  const delimiter = lines[0].includes(';') ? ';' : ',';
-  const imported: MonthlyReading[] = [];
+  const delimiter = lines[0].includes(';')
+    ? ';'
+    : lines[0].includes('\t')
+      ? '\t'
+      : ',';
+
+  const importedSnapshots: MeterSnapshot[] = [];
+  const importedManual: MonthlyReading[] = [];
   const errors: string[] = [];
 
-  const parseGermanNum = (raw: string | undefined): number => {
-    if (!raw) return 0;
+  const parseNumOrNull = (raw: string | undefined): number | null => {
+    if (!raw) return null;
     const stripped = raw.replace(/^"|"$/g, '').trim();
-    if (!stripped) return 0;
-    const normalized =
-      delimiter === ';'
-        ? stripped.replace(/\./g, '').replace(',', '.')
-        : stripped.replace(',', '.');
+    if (!stripped) return null;
+    let normalized = stripped;
+    if (stripped.includes(',') && stripped.includes('.')) {
+      // 12.345,67 -> 12345.67
+      normalized = stripped.replace(/\./g, '').replace(',', '.');
+    } else if (stripped.includes(',')) {
+      normalized = stripped.replace(',', '.');
+    } else if (delimiter === ';' && /^\d{1,3}(\.\d{3})+$/.test(stripped)) {
+      // 12.345 in German semicolon CSV
+      normalized = stripped.replace(/\./g, '');
+    }
     const val = Number(normalized);
-    return Number.isFinite(val) && val >= 0 ? val : 0;
+    return Number.isFinite(val) && val >= 0 ? val : null;
   };
 
-  // Detect whether CSV has the new 13-col format (with Ablesedatum Ende at col 1) or legacy 12-col format
-  const headerLower = lines[0].toLowerCase();
-  const hasEndDateCol = headerLower.includes('ablesedatum');
+  const headers = lines[0]
+    .split(delimiter)
+    .map((h) => h.replace(/^"|"$/g, '').trim().toLowerCase());
+
+  const findCol = (keywords: string[]): number =>
+    headers.findIndex((h) => keywords.some((k) => h.includes(k)));
+
+  const dateCol = findCol(['ablesedatum', 'datum', 'date']);
+  const monthCol = findCol(['monat', 'month', 'zeitraum']);
+
+  // Check if header explicitly defines meter reading columns
+  const elecMeterCol = findCol(['stromstand', 'strom zähler', 'zählerstand strom', 'stromzähler']);
+  const gasMeterCol = findCol(['gasstand', 'gas zähler', 'zählerstand gas', 'gaszähler', 'wärmestand']);
+  const waterMeterCol = findCol(['wasserstand', 'wasser zähler', 'zählerstand wasser', 'wasserzähler']);
+
+  const hasExplicitMeterCols =
+    elecMeterCol >= 0 || gasMeterCol >= 0 || waterMeterCol >= 0;
+
+  // Detect whether this CSV is a Meter Readings (Ablesungen) table
+  const firstRowCols = lines[1].split(delimiter);
+  const firstCellIsFullDate = normalizeDateIso(firstRowCols[0] ?? '') !== null;
+  const headerIndicatesSnapshots =
+    hasExplicitMeterCols && !headers.some((h) => h.includes('strom (kwh)'));
+  const isSnapshotFormat =
+    firstCellIsFullDate ||
+    headerIndicatesSnapshots ||
+    (dateCol === 0 && monthCol !== 0);
+
+  if (isSnapshotFormat) {
+    const colDate = dateCol >= 0 ? dateCol : 0;
+    const colTargetMonth = findCol(['zugeordneter monat', 'verbrauchsmonat']);
+    const colElec =
+      elecMeterCol >= 0
+        ? elecMeterCol
+        : findCol(['strom']) >= 0
+          ? findCol(['strom'])
+          : colTargetMonth === 1
+            ? 2
+            : 1;
+    const colGas =
+      gasMeterCol >= 0
+        ? gasMeterCol
+        : findCol(['gas', 'wärme', 'heiz']) >= 0
+          ? findCol(['gas', 'wärme', 'heiz'])
+          : colElec + 1;
+    const colWater =
+      waterMeterCol >= 0
+        ? waterMeterCol
+        : findCol(['wasser']) >= 0
+          ? findCol(['wasser'])
+          : colGas + 1;
+    const colNote =
+      findCol(['notiz', 'bemerkung', 'note']) >= 0
+        ? findCol(['notiz', 'bemerkung', 'note'])
+        : colWater + 1;
+
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(delimiter);
+      const isoDate = normalizeDateIso(cols[colDate] ?? '');
+      if (!isoDate) {
+        errors.push(
+          `Zeile ${i + 1}: Ungültiges Datumsformat "${(cols[colDate] ?? '').trim()}" (erwartet TT.MM.JJJJ oder JJJJ-MM-TT).`
+        );
+        continue;
+      }
+
+      const electricityMeter = parseNumOrNull(cols[colElec]);
+      const gasMeter = parseNumOrNull(cols[colGas]);
+      const waterMeter = parseNumOrNull(cols[colWater]);
+
+      if (
+        electricityMeter === null &&
+        gasMeter === null &&
+        waterMeter === null
+      ) {
+        errors.push(`Zeile ${i + 1}: Keine gültigen Zählerstände gefunden.`);
+        continue;
+      }
+
+      const targetMonthRaw =
+        colTargetMonth >= 0 ? normalizeMonthIso(cols[colTargetMonth] ?? '') : null;
+      const inferred = inferConsumptionMonthFromDate(isoDate);
+      const note = (cols[colNote] ?? '')
+        .replace(/^"|"$/g, '')
+        .replace(/""/g, '"')
+        .trim();
+
+      importedSnapshots.push({
+        id: `snap-${isoDate}`,
+        readingDate: isoDate,
+        targetMonth:
+          targetMonthRaw && targetMonthRaw !== inferred
+            ? targetMonthRaw
+            : undefined,
+        electricityMeter,
+        gasMeter,
+        waterMeter,
+        note,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    return { importedSnapshots, importedManual, errors };
+  }
+
+  // Monthly Consumption CSV format (optionally also containing meter end values!)
+  const hasEndDateCol = headers.some((h) => h.includes('ablesedatum'));
+  const colMonth = monthCol >= 0 ? monthCol : 0;
 
   for (let i = 1; i < lines.length; i++) {
     const cols = lines[i].split(delimiter);
-    const rawMonth = (cols[0] ?? '').replace(/^"|"$/g, '').trim();
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth)) {
-      errors.push(`Zeile ${i + 1}: Ungültiges Monatsformat "${rawMonth}" (erwartet JJJJ-MM).`);
+    const isoMonth = normalizeMonthIso(cols[colMonth] ?? '');
+    if (!isoMonth) {
+      errors.push(
+        `Zeile ${i + 1}: Ungültiges Monatsformat "${(cols[colMonth] ?? '').trim()}" (erwartet JJJJ-MM oder MM.JJJJ).`
+      );
       continue;
     }
-    const offset = hasEndDateCol ? 1 : 0;
-    const electricityKwh = parseGermanNum(cols[1 + offset]);
-    const gasValue = parseGermanNum(cols[2 + offset]);
-    const waterM3 = parseGermanNum(cols[3 + offset]);
-    const noteRaw = cols[11 + offset] ?? cols[4 + offset] ?? '';
-    const note =
-      cols.length >= 12 + offset
-        ? noteRaw.replace(/^"|"$/g, '').replace(/""/g, '"').trim()
-        : '';
 
-    imported.push({
-      id: rawMonth,
-      month: rawMonth,
-      electricityKwh,
-      gasValue,
-      waterM3,
-      source: 'manual',
-      note,
-      updatedAt: new Date().toISOString(),
-    });
+    const offset = hasEndDateCol ? 1 : 0;
+    const electricityKwh = parseNumOrNull(cols[1 + offset]) ?? 0;
+    const gasValue = parseNumOrNull(cols[2 + offset]) ?? 0;
+    const waterM3 = parseNumOrNull(cols[3 + offset]) ?? 0;
+
+    const noteColIdx = findCol(['notiz', 'bemerkung', 'note']);
+    const noteRaw =
+      noteColIdx >= 0
+        ? cols[noteColIdx]
+        : cols.length >= 12 + offset
+          ? cols[11 + offset]
+          : cols[4 + offset] ?? '';
+    const note = (noteRaw ?? '')
+      .replace(/^"|"$/g, '')
+      .replace(/""/g, '"')
+      .trim();
+
+    // If the CSV also contains Ablesedatum Ende + Zählerstand Ende columns, create snapshots too!
+    const endDateIso =
+      hasEndDateCol && dateCol >= 0 ? normalizeDateIso(cols[dateCol] ?? '') : null;
+    const endElec = elecMeterCol >= 0 ? parseNumOrNull(cols[elecMeterCol]) : null;
+    const endGas = gasMeterCol >= 0 ? parseNumOrNull(cols[gasMeterCol]) : null;
+    const endWater = waterMeterCol >= 0 ? parseNumOrNull(cols[waterMeterCol]) : null;
+
+    if (
+      endDateIso &&
+      (endElec !== null || endGas !== null || endWater !== null)
+    ) {
+      const inferred = inferConsumptionMonthFromDate(endDateIso);
+      importedSnapshots.push({
+        id: `snap-${endDateIso}`,
+        readingDate: endDateIso,
+        targetMonth: isoMonth !== inferred ? isoMonth : undefined,
+        electricityMeter: endElec,
+        gasMeter: endGas,
+        waterMeter: endWater,
+        note,
+        updatedAt: new Date().toISOString(),
+      });
+    } else {
+      importedManual.push({
+        id: isoMonth,
+        month: isoMonth,
+        electricityKwh,
+        gasValue,
+        waterM3,
+        source: 'manual',
+        note,
+        updatedAt: new Date().toISOString(),
+      });
+    }
   }
 
-  return { imported, errors };
+  return { importedSnapshots, importedManual, errors };
 }
